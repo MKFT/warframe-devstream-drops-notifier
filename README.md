@@ -59,7 +59,7 @@ Sending to Discord is retried up to 3 times; if all attempts fail the post is gi
 ```bash
 # Fetch the feed past Cloudflare first (needs patchright, google-chrome, and xvfb-run on headless Linux)
 pip install patchright
-xvfb-run -a python3 .github/scripts/fetch_rss.py > /tmp/livestreams.xml
+RSS_OUT_PATH=/tmp/livestreams.xml xvfb-run -a python3 .github/scripts/fetch_rss.py
 
 # With no seen.json, every currently-tracked announcement is treated as new
 RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
@@ -75,6 +75,8 @@ RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 | `SEEN_PATH` | Path to `seen.json`, defaults to next to the script |
 | `RSS_FEED_PATH` | Local RSS file to read instead of fetching the URL directly |
 | `RSS_PROXY` | Proxy URL passed to Chrome (e.g. `socks5://127.0.0.1:1080` for WARP); unset by default |
+| `RSS_TIMEZONE` | Optional browser timezone id (e.g. `America/Los_Angeles`) |
+| `RSS_OUT_PATH` | Optional file path for the fetched RSS (otherwise stdout) |
 
 ## Known limitation
 

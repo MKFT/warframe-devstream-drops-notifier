@@ -59,7 +59,7 @@ Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的�
 ```bash
 # 先用 Patchright 過 Cloudflare 抓 RSS（需要 patchright、google-chrome，無頭 Linux 另需 xvfb-run）
 pip install patchright
-xvfb-run -a python3 .github/scripts/fetch_rss.py > /tmp/livestreams.xml
+RSS_OUT_PATH=/tmp/livestreams.xml xvfb-run -a python3 .github/scripts/fetch_rss.py
 
 # 沒有 seen.json 時，會把目前所有要追蹤的公告視為新公告
 RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
@@ -75,6 +75,8 @@ RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 | `SEEN_PATH` | `seen.json` 路徑，預設為程式同目錄 |
 | `RSS_FEED_PATH` | 改讀本機 RSS 檔，不直接抓 URL |
 | `RSS_PROXY` | 傳給 Chrome 的 proxy（例如 WARP 的 `socks5://127.0.0.1:1080`），預設不設 |
+| `RSS_TIMEZONE` | 可選的瀏覽器時區（例如 `America/Los_Angeles`） |
+| `RSS_OUT_PATH` | 可選的 RSS 輸出檔路徑（未設定則印到 stdout） |
 
 ## 已知限制
 

@@ -17,6 +17,8 @@ import urllib.request
 
 RSS_URL = sys.argv[1] if len(sys.argv) > 1 else "https://forums.warframe.com/forum/113-livestreams.xml"
 RSS_PROXY = os.environ.get("RSS_PROXY", "")
+RSS_TIMEZONE = os.environ.get("RSS_TIMEZONE", "")
+RSS_OUT_PATH = os.environ.get("RSS_OUT_PATH", "")
 CHROME_TIMEOUT_SECONDS = 75
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0 Safari/537.36"
 
@@ -62,6 +64,40 @@ FETCH_FEED_JS = """(url) => fetch(url, {cache: 'no-store'}).then(r => r.text()).
 TRACE_JS = """() => fetch('/cdn-cgi/trace', {cache: 'no-store'}).then(r => r.text()).catch(e => 'ERR:' + e)"""
 
 
+def try_click_turnstile(page):
+    """找 Turnstile 的 cross-origin frame 點 checkbox；Patchright 的 locator 可穿透 closed shadow root。"""
+    for frame in page.frames:
+        if "challenges.cloudflare.com" not in frame.url:
+            continue
+        try:
+            checkbox = frame.locator('input[type="checkbox"], label')
+            if checkbox.count() > 0:
+                checkbox.first.click(timeout=2000)
+                return f"frame checkbox ({frame.url[:80]})"
+        except Exception:
+            pass
+        try:
+            # 整個 iframe 約 300x65，checkbox 在左側約 (30, 32)。
+            frame.locator("body").click(position={"x": 30, "y": 32}, timeout=2000)
+            return f"frame body click ({frame.url[:80]})"
+        except Exception as e:
+            return f"frame click failed: {e}"
+    try:
+        loc = page.locator('iframe[src*="challenges.cloudflare.com"]').first
+        if loc.count() > 0 and loc.is_visible():
+            box = loc.bounding_box()
+            if box:
+                x = box["x"] + min(30, box["width"] / 4)
+                y = box["y"] + box["height"] / 2
+                page.mouse.move(x, y)
+                time.sleep(0.12)
+                page.mouse.click(x, y)
+                return f"mouse ({round(x)},{round(y)})"
+    except Exception as e:
+        return f"locator click failed: {e}"
+    return None
+
+
 def fetch_with_browser():
     from patchright.sync_api import sync_playwright
 
@@ -73,6 +109,7 @@ def fetch_with_browser():
                 channel="chrome",
                 headless=False,
                 no_viewport=True,
+                # 不要覆寫 locale：系統語言與瀏覽器語言不一致時 Cloudflare challenge 會卡住。
                 args=[
                     "--disable-dev-shm-usage",
                     "--disable-gpu",
@@ -83,8 +120,25 @@ def fetch_with_browser():
             )
             if RSS_PROXY:
                 launch_kwargs["proxy"] = {"server": RSS_PROXY}
+            if RSS_TIMEZONE:
+                launch_kwargs["timezone_id"] = RSS_TIMEZONE
             context = p.chromium.launch_persistent_context(**launch_kwargs)
             page = context.pages[0] if context.pages else context.new_page()
+            console_notes = []
+
+            def on_console(msg):
+                text = f"{msg.type}: {msg.text}"[:200]
+                if len(console_notes) < 8:
+                    console_notes.append(text)
+
+            def on_request_failed(req):
+                text = f"reqfail: {req.url[:150]} {req.failure}"[:250]
+                if len(console_notes) < 12:
+                    console_notes.append(text)
+
+            page.on("console", on_console)
+            page.on("pageerror", lambda err: console_notes.append(f"pageerror: {str(err)[:200]}"))
+            page.on("requestfailed", on_request_failed)
             try:
                 try:
                     page.goto(RSS_URL, wait_until="domcontentloaded", timeout=30000)
@@ -112,31 +166,13 @@ def fetch_with_browser():
                         state = {"error": str(e)}
                     last_state = json.dumps(state, ensure_ascii=False)[:500]
 
-                    # 資料中心 IP 可能要求互動式 Turnstile；用真實滑鼠點 iframe 裡的 checkbox。
-                    iframes = state.get("iframes") or []
-                    cf = next(
-                        (
-                            f
-                            for f in iframes
-                            if "challenges.cloudflare.com" in str(f.get("src", ""))
-                            and f.get("w", 0) > 0
-                            and f.get("h", 0) > 0
-                        ),
-                        None,
-                    )
                     now = time.time()
-                    if cf and now - started > 4 and clicks < 4 and now - last_click_at > 6:
-                        x = cf["x"] + min(30, cf["w"] / 4)
-                        y = cf["y"] + cf["h"] / 2
-                        try:
-                            page.mouse.move(x, y)
-                            time.sleep(0.12)
-                            page.mouse.click(x, y)
+                    if now - started > 4 and clicks < 4 and now - last_click_at > 6:
+                        result = try_click_turnstile(page)
+                        if result:
                             clicks += 1
                             last_click_at = now
-                            log(f"嘗試點擊 Turnstile 驗證框（第 {clicks} 次，座標 {round(x)},{round(y)}）")
-                        except Exception as e:
-                            log(f"點擊失敗：{e}")
+                            log(f"嘗試點擊 Turnstile（第 {clicks} 次）：{result}")
                     time.sleep(1.5)
 
                 try:
@@ -147,9 +183,10 @@ def fetch_with_browser():
                     )
                 except Exception as e:
                     trace_text = f"ERR:{e}"
+                frames = [f.url[:100] for f in page.frames]
                 raise RuntimeError(
                     f"等待 Cloudflare 驗證逾時（點擊 {clicks} 次），最後回應：{last_text}；"
-                    f"頁面狀態：{last_state}；出口：{trace_text}"
+                    f"頁面狀態：{last_state}；frames：{frames[:5]}；console：{console_notes[:5]}；出口：{trace_text}"
                 )
             finally:
                 try:
@@ -166,8 +203,14 @@ def main():
         xml = direct_fetch()
     if not xml:
         xml = fetch_with_browser()
-    sys.stdout.write(xml if xml.endswith("\n") else xml + "\n")
-    sys.stdout.flush()
+    if not xml.endswith("\n"):
+        xml += "\n"
+    if RSS_OUT_PATH:
+        with open(RSS_OUT_PATH, "w", encoding="utf-8") as f:
+            f.write(xml)
+    else:
+        sys.stdout.write(xml)
+        sys.stdout.flush()
 
 
 if __name__ == "__main__":

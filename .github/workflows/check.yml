@@ -69,16 +69,19 @@ jobs:
       - name: Fetch Livestreams RSS
         env:
           RSS_PROXY: socks5://127.0.0.1:1080
+          RSS_TIMEZONE: America/Los_Angeles
+          RSS_OUT_PATH: ${{ runner.temp }}/livestreams.xml
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
           LOG="$RUNNER_TEMP/fetch_rss.log"
-          if xvfb-run -a python3 .github/scripts/fetch_rss.py > "$RUNNER_TEMP/livestreams.xml" 2> "$LOG"; then
+          # Ubuntu 的 xvfb-run 會把子程序 stderr 併進 stdout，所以 XML 由腳本直接寫檔。
+          if xvfb-run -a python3 .github/scripts/fetch_rss.py > "$LOG" 2>&1; then
             cat "$LOG" >&2
           else
             cat "$LOG" >&2
-            MSG=$(tail -c 600 "$LOG" | tr '\r\n' '  ' | sed 's/%/%25/g')
+            MSG=$(tail -c 1500 "$LOG" | tr '\r\n' '  ' | sed 's/%/%25/g')
             echo "::error title=Fetch Livestreams RSS failed::${MSG}"
             exit 1
           fi
