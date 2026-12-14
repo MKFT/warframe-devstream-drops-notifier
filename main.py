@@ -29,6 +29,7 @@ USER_AGENT = (
 )
 
 SEEN_PATH = os.environ.get("SEEN_PATH", os.path.join(os.path.dirname(__file__), "seen.json"))
+RSS_FEED_PATH = os.environ.get("RSS_FEED_PATH", "")
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 HTTP_TIMEOUT = 30
 SEND_ATTEMPTS = 3
@@ -43,6 +44,16 @@ def http_get(url):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
     with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
         return resp.read()
+
+
+def get_feed():
+    # workflow 用 .github/scripts/fetch_rss.mjs 過 Cloudflare 後把 feed 存成檔案
+    if RSS_FEED_PATH:
+        log(f"讀取 RSS 檔：{RSS_FEED_PATH}")
+        with open(RSS_FEED_PATH, "rb") as f:
+            return f.read()
+    log(f"抓取 RSS：{FORUM_RSS_URL}")
+    return http_get(FORUM_RSS_URL)
 
 
 def load_seen():
@@ -167,8 +178,7 @@ def send_discord(content):
 def main():
     seen = load_seen()
 
-    log(f"抓取 RSS：{FORUM_RSS_URL}")
-    items = parse_feed(http_get(FORUM_RSS_URL))
+    items = parse_feed(get_feed())
     candidates = [it for it in items if select_kind(it["title"])]
     log(f"RSS 共 {len(items)} 篇，其中要追蹤 {len(candidates)} 篇（Devstream + Twitch Drop 活動）")
 

@@ -4,7 +4,7 @@ English | [繁體中文](README.zh-TW.md)
 
 Watches the Warframe [Livestreams forum](https://forums.warframe.com/forum/113-livestreams/) and posts a Discord message for every new **Devstream** or **Twitch Drop event** announcement.
 
-Pure Python standard library, no dependencies, runs on GitHub Actions.
+Pure Python standard library, no dependencies, runs on GitHub Actions (the workflow additionally uses Node + Chrome/Xvfb to fetch the RSS past Cloudflare — see below).
 
 > The Discord messages are written in Traditional Chinese. Edit `build_message` in `main.py` for another language.
 
@@ -12,7 +12,7 @@ Pure Python standard library, no dependencies, runs on GitHub Actions.
 
 Each scheduled run of `main.py`:
 
-1. Fetches the Livestreams RSS feed (`/forum/113-livestreams.xml`). Topic pages are blocked by Cloudflare, but the feed itself is accessible.
+1. Gets the Livestreams RSS feed (`/forum/113-livestreams.xml`) — fetched past Cloudflare by the workflow (see below), or fetched directly when `RSS_FEED_PATH` is unset.
 2. Selects threads to track **by title**, deduplicated by thread ID:
    - Excludes the weekly **stream schedules** (title contains `Community Stream Schedule`).
    - Title contains `Devstream` → treated as a **Devstream announcement**.
@@ -26,6 +26,10 @@ Each scheduled run of `main.py`:
 Almost every weekly schedule mentions Twitch Drops in its body (it lists which streams have drops this week, how to link your account), so **judging by the body would misclassify every schedule as a drop event**. The title, by contrast, is clean: across 255 historical posts that were checked, **none** of the 165 schedules had `Twitch Drops` in their title. So "the title decides whether to send, the body only labels" is the design least likely to go wrong.
 
 The Twitch Drop event announcements don't try to parse out rewards and times because DE has used several different post templates over the years and writes titles and bodies very loosely — parsing is fragile and error-prone, so it just notifies and links to the original.
+
+## Fetching the RSS past Cloudflare
+
+Since December 2026 the Warframe forums put a Cloudflare `managed` challenge (HTTP 403) on every path, including the `.xml` RSS feeds. Plain HTTP clients (urllib, curl, even Chrome TLS impersonation) and headless Chrome all get the challenge page; only headed Chrome under Xvfb passes it automatically. So the workflow runs `.github/scripts/fetch_rss.mjs` (zero npm dependencies, drives Chrome over CDP) to save the feed to a file, and `main.py` reads that file via `RSS_FEED_PATH`. The script tries a plain HTTPS fetch first and only launches Chrome on failure, so if the forum ever loosens Cloudflare it falls back to direct fetching automatically.
 
 ## State & heartbeat (the `state` branch)
 
@@ -53,18 +57,22 @@ Sending to Discord is retried up to 3 times; if all attempts fail the post is gi
 ## Local testing
 
 ```bash
+# Fetch the feed past Cloudflare first (needs xvfb-run and google-chrome)
+node .github/scripts/fetch_rss.mjs > /tmp/livestreams.xml
+
 # With no seen.json, every currently-tracked announcement is treated as new
-python3 main.py
+RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 
 # Without DISCORD_WEBHOOK_URL it only logs the detection status; export it to actually send:
 export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-python3 main.py
+RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 ```
 
 | Env var | Notes |
 |---|---|
 | `DISCORD_WEBHOOK_URL` | If unset, only logs — does not send |
 | `SEEN_PATH` | Path to `seen.json`, defaults to next to the script |
+| `RSS_FEED_PATH` | Local RSS file to read instead of fetching the URL directly |
 
 ## Known limitation
 

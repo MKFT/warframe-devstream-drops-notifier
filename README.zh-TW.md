@@ -4,7 +4,7 @@
 
 定時檢查 Warframe [Livestreams 版](https://forums.warframe.com/forum/113-livestreams/)，有新的 **Devstream** 或 **Twitch Drop 活動**公告就發一則 Discord 通知。
 
-只用 Python 標準庫，無需安裝套件，跑在 GitHub Actions 上。
+只用 Python 標準庫，無需安裝套件，跑在 GitHub Actions 上（workflow 另外用 Node + Chrome/Xvfb 過 Cloudflare 抓 RSS，見下文）。
 
 > Discord 訊息是繁體中文。要改語言就改 `main.py` 的 `build_message`。
 
@@ -12,7 +12,7 @@
 
 每次排程觸發 `main.py`：
 
-1. 抓 Livestreams 版的 RSS（`/forum/113-livestreams.xml`）。主題頁會被 Cloudflare 擋，但 RSS 可正常存取。
+1. 取得 Livestreams 版的 RSS（`/forum/113-livestreams.xml`）：由 workflow 過 Cloudflare 抓下來（見下文），或未設定 `RSS_FEED_PATH` 時直接抓 URL。
 2. **依標題**篩出要追蹤的文章，用主題 ID 去重：
    - 先排除每週例行的**週播表**（標題含 `Community Stream Schedule`）。
    - 標題含 `Devstream` → 視為 **Devstream 公告**。
@@ -26,6 +26,10 @@
 週播表的內文幾乎每篇都會提到 Twitch Drops（介紹本週哪些直播開了 drops、怎麼綁定帳號），所以**用內文判斷會把週播表全部誤判成掉寶活動**。相對地，標題非常乾淨：實測抓了 255 篇歷史文章，其中 165 篇週播表**沒有任何一篇**標題含 `Twitch Drops`。所以「標題決定要不要發、內文只負責標註」是最不會出錯的設計。
 
 Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的公告模板換過好幾種、標題與內文都寫得很隨便，硬解極易出錯，因此只通知並導流到原文。
+
+## 過 Cloudflare 抓 RSS
+
+2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端（urllib、curl，連模擬 Chrome TLS 指紋的 curl_cffi 也一樣）和 headless Chrome 都只會拿到驗證頁；只有 Xvfb 下的有頭 Chrome 會自動通過。所以 workflow 先跑 `.github/scripts/fetch_rss.mjs`（零 npm 依賴，用 CDP 驅動 Chrome）把 feed 存成檔案，`main.py` 再透過 `RSS_FEED_PATH` 讀取。腳本會先試一般 HTTPS 抓取，失敗才啟動 Chrome，所以論壇之後若放寬 Cloudflare，會自動退回直接抓取。
 
 ## 狀態與心跳（state 分支）
 
@@ -53,18 +57,22 @@ Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的�
 ## 本機測試
 
 ```bash
+# 先用 Chrome 過 Cloudflare 抓 RSS（需要 xvfb-run 和 google-chrome）
+node .github/scripts/fetch_rss.mjs > /tmp/livestreams.xml
+
 # 沒有 seen.json 時，會把目前所有要追蹤的公告視為新公告
-python3 main.py
+RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 
 # 不設 DISCORD_WEBHOOK_URL 只印偵測狀態、不發送；要實際發送就 export：
 export DISCORD_WEBHOOK_URL="https://discord.com/api/webhooks/..."
-python3 main.py
+RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 ```
 
 | 環境變數 | 說明 |
 |---|---|
 | `DISCORD_WEBHOOK_URL` | 未設定則只印 log 不發送 |
 | `SEEN_PATH` | `seen.json` 路徑，預設為程式同目錄 |
+| `RSS_FEED_PATH` | 改讀本機 RSS 檔，不直接抓 URL |
 
 ## 已知限制
 

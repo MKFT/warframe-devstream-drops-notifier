@@ -27,6 +27,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Set up Node (for fetch_rss.mjs)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Restore seen.json from state branch
         run: |
           if git fetch origin state --depth=1 2>/dev/null; then
@@ -39,9 +44,19 @@ jobs:
           # 記下跑之前的 seen.json 雜湊，供 persist 步驟判斷「真變更 vs 只是心跳」
           echo "PREV_HASH=$(sha1sum seen.json 2>/dev/null | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
+      # 論壇 2026-12 起對所有路徑（含 .xml）開 Cloudflare managed challenge，
+      # urllib/curl/headless Chrome 都是 403；只有 Xvfb 下的有頭 Chrome 會過。
+      - name: Fetch Livestreams RSS
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          fi
+          node .github/scripts/fetch_rss.mjs > "$RUNNER_TEMP/livestreams.xml"
+
       - name: Run notifier
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RSS_FEED_PATH: ${{ runner.temp }}/livestreams.xml
         run: python3 main.py
 
       - name: Persist state + heartbeat to state branch
