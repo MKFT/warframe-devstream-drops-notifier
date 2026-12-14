@@ -4,7 +4,7 @@ English | [繁體中文](README.zh-TW.md)
 
 Watches the Warframe [Livestreams forum](https://forums.warframe.com/forum/113-livestreams/) and posts a Discord message for every new **Devstream** or **Twitch Drop event** announcement.
 
-Pure Python standard library, no dependencies, runs on GitHub Actions (the workflow additionally uses Node + Chrome/Xvfb to fetch the RSS past Cloudflare — see below).
+Pure Python standard library, no dependencies, runs on GitHub Actions (the workflow additionally installs Patchright and uses Chrome/Xvfb + WARP to fetch the RSS past Cloudflare — see below).
 
 > The Discord messages are written in Traditional Chinese. Edit `build_message` in `main.py` for another language.
 
@@ -29,7 +29,7 @@ The Twitch Drop event announcements don't try to parse out rewards and times bec
 
 ## Fetching the RSS past Cloudflare
 
-Since December 2026 the Warframe forums put a Cloudflare `managed` challenge (HTTP 403) on every path, including the `.xml` RSS feeds. Plain HTTP clients (urllib, curl, even Chrome TLS impersonation) and headless Chrome all get the challenge page; headed Chrome under Xvfb passes it automatically from a normal network, but GitHub's datacenter runner IP stays stuck on the challenge page. So the workflow starts a Cloudflare WARP proxy container (`caomingjun/warp`, the same pinned image WFCD's CI uses) and runs `.github/scripts/fetch_rss.mjs` (zero npm dependencies, drives Chrome over CDP with `--proxy-server` pointing at WARP) to save the feed to a file; `main.py` reads that file via `RSS_FEED_PATH`. The script also clicks the Turnstile checkbox via CDP if a challenge iframe appears, tries a plain HTTPS fetch first when `RSS_PROXY` is unset, and falls back to direct fetching automatically if the forum ever loosens Cloudflare.
+Since December 2026 the Warframe forums put a Cloudflare `managed` challenge (HTTP 403) on every path, including the `.xml` RSS feeds. Plain HTTP clients (urllib, curl, even Chrome TLS impersonation) and headless Chrome all get the challenge page; headed Chrome under Xvfb passes it automatically from a normal network, but GitHub's datacenter runner IP stays stuck on the challenge page (also detects raw CDP `Runtime.enable`). So the workflow starts a Cloudflare WARP proxy container (`caomingjun/warp`, the same pinned image WFCD's CI uses) and runs `.github/scripts/fetch_rss.py` (Patchright driving the runner's Chrome under Xvfb with `--proxy-server` pointing at WARP) to save the feed to a file; `main.py` reads that file via `RSS_FEED_PATH`. The script clicks the Turnstile checkbox via mouse if a challenge iframe appears, tries a plain HTTPS fetch first when `RSS_PROXY` is unset, and falls back to direct fetching automatically if the forum ever loosens Cloudflare.
 
 ## State & heartbeat (the `state` branch)
 
@@ -57,8 +57,9 @@ Sending to Discord is retried up to 3 times; if all attempts fail the post is gi
 ## Local testing
 
 ```bash
-# Fetch the feed past Cloudflare first (needs xvfb-run and google-chrome)
-node .github/scripts/fetch_rss.mjs > /tmp/livestreams.xml
+# Fetch the feed past Cloudflare first (needs patchright, google-chrome, and xvfb-run on headless Linux)
+pip install patchright
+xvfb-run -a python3 .github/scripts/fetch_rss.py > /tmp/livestreams.xml
 
 # With no seen.json, every currently-tracked announcement is treated as new
 RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
@@ -73,7 +74,7 @@ RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 | `DISCORD_WEBHOOK_URL` | If unset, only logs — does not send |
 | `SEEN_PATH` | Path to `seen.json`, defaults to next to the script |
 | `RSS_FEED_PATH` | Local RSS file to read instead of fetching the URL directly |
-| `RSS_PROXY` | Proxy URL passed to Chrome as `--proxy-server` (e.g. `socks5://127.0.0.1:1080` for WARP); unset by default |
+| `RSS_PROXY` | Proxy URL passed to Chrome (e.g. `socks5://127.0.0.1:1080` for WARP); unset by default |
 
 ## Known limitation
 

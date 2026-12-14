@@ -4,7 +4,7 @@
 
 定時檢查 Warframe [Livestreams 版](https://forums.warframe.com/forum/113-livestreams/)，有新的 **Devstream** 或 **Twitch Drop 活動**公告就發一則 Discord 通知。
 
-只用 Python 標準庫，無需安裝套件，跑在 GitHub Actions 上（workflow 另外用 Node + Chrome/Xvfb 過 Cloudflare 抓 RSS，見下文）。
+只用 Python 標準庫，無需安裝套件，跑在 GitHub Actions 上（workflow 另外安裝 Patchright，並用 Chrome/Xvfb + WARP 過 Cloudflare 抓 RSS，見下文）。
 
 > Discord 訊息是繁體中文。要改語言就改 `main.py` 的 `build_message`。
 
@@ -29,7 +29,7 @@ Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的�
 
 ## 過 Cloudflare 抓 RSS
 
-2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端（urllib、curl，連模擬 Chrome TLS 指紋的 curl_cffi 也一樣）和 headless Chrome 都只會拿到驗證頁；Xvfb 下的有頭 Chrome 在一般網路會自動通過，但 GitHub runner 的資料中心 IP 會一直卡在驗證頁。所以 workflow 先起一個 Cloudflare WARP proxy 容器（`caomingjun/warp`，跟 WFCD CI 用同一個 pinned 映像），再跑 `.github/scripts/fetch_rss.mjs`（零 npm 依賴，用 CDP 驅動 Chrome 並以 `--proxy-server` 指向 WARP）把 feed 存成檔案，`main.py` 再透過 `RSS_FEED_PATH` 讀取。腳本也會在出現 Turnstile iframe 時用 CDP 點擊 checkbox；未設定 `RSS_PROXY` 時會先試一般 HTTPS 抓取，所以論壇之後若放寬 Cloudflare，會自動退回直接抓取。
+2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端（urllib、curl，連模擬 Chrome TLS 指紋的 curl_cffi 也一樣）和 headless Chrome 都只會拿到驗證頁；Xvfb 下的有頭 Chrome 在一般網路會自動通過，但 GitHub runner 的資料中心 IP 會一直卡在驗證頁（也會偵測原始 CDP 的 `Runtime.enable` 痕跡）。所以 workflow 先起一個 Cloudflare WARP proxy 容器（`caomingjun/warp`，跟 WFCD CI 用同一個 pinned 映像），再跑 `.github/scripts/fetch_rss.py`（用 Patchright 在 Xvfb 下驅動 runner 的 Chrome，並以 `--proxy-server` 指向 WARP）把 feed 存成檔案，`main.py` 再透過 `RSS_FEED_PATH` 讀取。腳本也會在出現 Turnstile iframe 時用滑鼠點擊 checkbox；未設定 `RSS_PROXY` 時會先試一般 HTTPS 抓取，所以論壇之後若放寬 Cloudflare，會自動退回直接抓取。
 
 ## 狀態與心跳（state 分支）
 
@@ -57,8 +57,9 @@ Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的�
 ## 本機測試
 
 ```bash
-# 先用 Chrome 過 Cloudflare 抓 RSS（需要 xvfb-run 和 google-chrome）
-node .github/scripts/fetch_rss.mjs > /tmp/livestreams.xml
+# 先用 Patchright 過 Cloudflare 抓 RSS（需要 patchright、google-chrome，無頭 Linux 另需 xvfb-run）
+pip install patchright
+xvfb-run -a python3 .github/scripts/fetch_rss.py > /tmp/livestreams.xml
 
 # 沒有 seen.json 時，會把目前所有要追蹤的公告視為新公告
 RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
@@ -73,7 +74,7 @@ RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 | `DISCORD_WEBHOOK_URL` | 未設定則只印 log 不發送 |
 | `SEEN_PATH` | `seen.json` 路徑，預設為程式同目錄 |
 | `RSS_FEED_PATH` | 改讀本機 RSS 檔，不直接抓 URL |
-| `RSS_PROXY` | 傳給 Chrome 的 `--proxy-server`（例如 WARP 的 `socks5://127.0.0.1:1080`），預設不設 |
+| `RSS_PROXY` | 傳給 Chrome 的 proxy（例如 WARP 的 `socks5://127.0.0.1:1080`），預設不設 |
 
 ## 已知限制
 
