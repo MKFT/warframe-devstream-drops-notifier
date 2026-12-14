@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // 抓 Livestreams RSS feed 到 stdout。
 // 論壇自 2026-12 起對所有路徑（含 .xml）開啟 Cloudflare managed challenge：
-// Python urllib、curl、curl_cffi、headless Chrome 都只會拿到 403 驗證頁，
-// 只有 Xvfb 下的有頭 Chrome 會自動通過驗證並拿到 cf_clearance，
-// 所以這裡先試直接抓，失敗才起 Chrome 用 CDP 在同源頁面 fetch。
+// Python urllib、curl、curl_cffi、headless Chrome 都只會拿到 403 驗證頁；
+// Xvfb 下的有頭 Chrome 在一般網路可以自動過，但 GitHub runner 的資料中心 IP
+// 過不了，所以 workflow 設 RSS_PROXY 讓 Chrome 走 Cloudflare WARP 出口。
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +11,7 @@ import { join } from "node:path";
 import net from "node:net";
 
 const RSS_URL = process.argv[2] || "https://forums.warframe.com/forum/113-livestreams.xml";
+const RSS_PROXY = process.env.RSS_PROXY || "";
 const CHROME_TIMEOUT_MS = 60000;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0 Safari/537.36";
@@ -83,6 +84,7 @@ async function fetchWithChrome() {
         `--remote-debugging-port=${port}`,
         `--user-data-dir=${profile}`,
         "--window-size=1280,800",
+        ...(RSS_PROXY ? [`--proxy-server=${RSS_PROXY}`] : []),
         "about:blank",
       ],
       { detached: true, stdio: ["ignore", "ignore", "pipe"] },
@@ -208,7 +210,9 @@ async function fetchWithChrome() {
 }
 
 async function main() {
-  const xml = (await directFetch()) || (await fetchWithChrome());
+  let xml = null;
+  if (!RSS_PROXY) xml = await directFetch();
+  if (!xml) xml = await fetchWithChrome();
   process.stdout.write(xml.endsWith("\n") ? xml : `${xml}\n`);
 }
 

@@ -44,9 +44,33 @@ jobs:
           # 記下跑之前的 seen.json 雜湊，供 persist 步驟判斷「真變更 vs 只是心跳」
           echo "PREV_HASH=$(sha1sum seen.json 2>/dev/null | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
-      # 論壇 2026-12 起對所有路徑（含 .xml）開 Cloudflare managed challenge，
-      # urllib/curl/headless Chrome 都是 403；只有 Xvfb 下的有頭 Chrome 會過。
+      # 論壇 2026-12 起對所有路徑（含 .xml）開 Cloudflare managed challenge；
+      # runner 的資料中心 IP 直接過不了，改讓 Chrome 走 WARP 出口（跟 WFCD CI 用同一映像）。
+      - name: Start Cloudflare WARP proxy
+        run: |
+          docker pull -q caomingjun/warp@sha256:905b91c3fe197a625611064ef0664f27e9ecdd0a30a91c4ae7046e06a2bf2643
+          docker run -d --name warp \
+            --device-cgroup-rule 'c 10:200 rwm' \
+            --cap-add NET_ADMIN --cap-add MKNOD --cap-add AUDIT_WRITE \
+            --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+            --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+            -e WARP_SLEEP=2 -e BETA_FIX_HOST_CONNECTIVITY=1 \
+            -p 1080:1080 \
+            caomingjun/warp@sha256:905b91c3fe197a625611064ef0664f27e9ecdd0a30a91c4ae7046e06a2bf2643 >/dev/null
+          for i in $(seq 1 45); do
+            if curl -s -m 5 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace | grep -qE '^warp=(on|plus)'; then
+              echo "WARP ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 50 warp >&2 || true
+          echo "WARP 未在 90 秒內連上" >&2
+          exit 1
+
       - name: Fetch Livestreams RSS
+        env:
+          RSS_PROXY: socks5://127.0.0.1:1080
         run: |
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb

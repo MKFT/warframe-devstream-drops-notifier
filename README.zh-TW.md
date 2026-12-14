@@ -29,7 +29,7 @@ Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的�
 
 ## 過 Cloudflare 抓 RSS
 
-2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端（urllib、curl，連模擬 Chrome TLS 指紋的 curl_cffi 也一樣）和 headless Chrome 都只會拿到驗證頁；只有 Xvfb 下的有頭 Chrome 會自動通過。所以 workflow 先跑 `.github/scripts/fetch_rss.mjs`（零 npm 依賴，用 CDP 驅動 Chrome）把 feed 存成檔案，`main.py` 再透過 `RSS_FEED_PATH` 讀取。腳本會先試一般 HTTPS 抓取，失敗才啟動 Chrome，所以論壇之後若放寬 Cloudflare，會自動退回直接抓取。
+2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端（urllib、curl，連模擬 Chrome TLS 指紋的 curl_cffi 也一樣）和 headless Chrome 都只會拿到驗證頁；Xvfb 下的有頭 Chrome 在一般網路會自動通過，但 GitHub runner 的資料中心 IP 會一直卡在驗證頁。所以 workflow 先起一個 Cloudflare WARP proxy 容器（`caomingjun/warp`，跟 WFCD CI 用同一個 pinned 映像），再跑 `.github/scripts/fetch_rss.mjs`（零 npm 依賴，用 CDP 驅動 Chrome 並以 `--proxy-server` 指向 WARP）把 feed 存成檔案，`main.py` 再透過 `RSS_FEED_PATH` 讀取。腳本也會在出現 Turnstile iframe 時用 CDP 點擊 checkbox；未設定 `RSS_PROXY` 時會先試一般 HTTPS 抓取，所以論壇之後若放寬 Cloudflare，會自動退回直接抓取。
 
 ## 狀態與心跳（state 分支）
 
@@ -73,6 +73,7 @@ RSS_FEED_PATH=/tmp/livestreams.xml python3 main.py
 | `DISCORD_WEBHOOK_URL` | 未設定則只印 log 不發送 |
 | `SEEN_PATH` | `seen.json` 路徑，預設為程式同目錄 |
 | `RSS_FEED_PATH` | 改讀本機 RSS 檔，不直接抓 URL |
+| `RSS_PROXY` | 傳給 Chrome 的 `--proxy-server`（例如 WARP 的 `socks5://127.0.0.1:1080`），預設不設 |
 
 ## 已知限制
 
