@@ -17,6 +17,21 @@ const UA =
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+const PAGE_STATE_EXPR = `(() => {
+  const iframes = [];
+  const visit = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.tagName === 'IFRAME') {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) iframes.push({src: el.src || '', x: r.x, y: r.y, w: r.width, h: r.height});
+      }
+      if (el.shadowRoot) visit(el.shadowRoot);
+    }
+  };
+  visit(document);
+  return JSON.stringify({href: location.href, title: document.title, iframes});
+})()`;
+
 function isFeed(text) {
   return typeof text === "string" && text.includes("<rss") && text.includes("</rss>");
 }
@@ -122,14 +137,20 @@ async function fetchWithChrome() {
 
     await send("Page.enable");
     await send("Runtime.enable");
+    await send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {});
     await send("Page.navigate", { url: RSS_URL });
 
     // 驗證通過前 fetch 只會拿到 challenge HTML；拿到真正的 <rss> 才算成功。
+    // 資料中心 IP（如 GitHub Actions）會跳出互動式 Turnstile，需要真實滑鼠點擊才會過。
     const expr = `fetch(${JSON.stringify(RSS_URL)}, { cache: "no-store" }).then(r => r.text()).catch(e => "ERR:" + e)`;
+    const started = Date.now();
+    const deadline = started + CHROME_TIMEOUT_MS;
     let lastText = "";
-    const deadline = Date.now() + CHROME_TIMEOUT_MS;
+    let lastState = "";
+    let clicks = 0;
+    let lastClickAt = 0;
+
     while (Date.now() < deadline) {
-      await sleep(1500);
       const res = await send("Runtime.evaluate", {
         expression: expr,
         awaitPromise: true,
@@ -138,8 +159,37 @@ async function fetchWithChrome() {
       const text = res?.result?.value;
       if (isFeed(text)) return text;
       if (typeof text === "string") lastText = text.slice(0, 120);
+
+      const st = await send("Runtime.evaluate", { expression: PAGE_STATE_EXPR, returnByValue: true });
+      let state = {};
+      try {
+        state = JSON.parse(st?.result?.value || "{}");
+      } catch {}
+      const iframes = Array.isArray(state.iframes) ? state.iframes : [];
+      lastState = JSON.stringify({
+        title: state.title,
+        href: state.href,
+        iframes: iframes.map((f) => ({ src: String(f.src).slice(0, 100), x: f.x, y: f.y, w: f.w, h: f.h })),
+      });
+
+      const cf = iframes.find((f) => /challenges\.cloudflare\.com/i.test(f.src) && f.w > 0 && f.h > 0);
+      if (cf && Date.now() - started > 4000 && clicks < 4 && Date.now() - lastClickAt > 6000) {
+        const x = cf.x + Math.min(30, cf.w / 4);
+        const y = cf.y + cf.h / 2;
+        await send("Page.bringToFront");
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none", buttons: 0 });
+        await sleep(120);
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+        await sleep(80);
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
+        clicks++;
+        lastClickAt = Date.now();
+        console.error(`嘗試點擊 Turnstile 驗證框（第 ${clicks} 次，座標 ${Math.round(x)},${Math.round(y)}）`);
+      }
+
+      await sleep(1500);
     }
-    throw new Error(`等待 Cloudflare 驗證逾時，最後回應：${lastText}`);
+    throw new Error(`等待 Cloudflare 驗證逾時（點擊 ${clicks} 次），最後回應：${lastText}；頁面狀態：${lastState}`);
   } finally {
     try {
       ws?.close();

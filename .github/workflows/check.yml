@@ -51,7 +51,15 @@ jobs:
           if ! command -v xvfb-run >/dev/null 2>&1; then
             sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
           fi
-          node .github/scripts/fetch_rss.mjs > "$RUNNER_TEMP/livestreams.xml"
+          LOG="$RUNNER_TEMP/fetch_rss.log"
+          if node .github/scripts/fetch_rss.mjs > "$RUNNER_TEMP/livestreams.xml" 2> "$LOG"; then
+            cat "$LOG" >&2
+          else
+            cat "$LOG" >&2
+            MSG=$(tail -c 600 "$LOG" | tr '\r\n' '  ' | sed 's/%/%25/g')
+            echo "::error title=Fetch Livestreams RSS failed::${MSG}"
+            exit 1
+          fi
 
       - name: Run notifier
         env:
