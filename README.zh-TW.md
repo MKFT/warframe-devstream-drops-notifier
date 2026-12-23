@@ -18,7 +18,7 @@
    - 標題含 `Devstream` → 視為 **Devstream 公告**。
    - 標題含 `Twitch Drops` / `Drops Campaign` → 視為 **Twitch Drop 活動公告**。
 3. 每篇新公告都發一則 Discord 通知：
-   - 🎮 **Devstream**：WorldState `Events` 只有標題與連結、沒有內文，所以訊息固定顯示 ❓ 無法自動判斷是否有 Twitch Drop，請點進原文確認。
+   - 🎮 **Devstream**：用標題的 `Devstream #N` 去官方 Steam Community Announcement 查同一場公告的內文，據此標註 drop 狀態（🎁 偵測到 Twitch Drop／❌ 公告說沒有／❓ 無法判斷）。WorldState 與 Steam 不是同時發布，若當下 Steam 還沒有這篇公告，會先存進 `pending.json`（在 `state` 分支）下輪重試，最多等 24 小時後改用 ❓ 發送，確保不會漏推。Steam 只用來查內文，不決定要不要發、也不產生 `seen` ID。
    - 📣 **Twitch Drop 活動**：直接通知並附原文連結，不解析內文。
 
 ### 為什麼用「標題」判斷，而不是看內文？
@@ -29,11 +29,11 @@ Twitch Drop 活動公告之所以不解析「獎勵與時間」：DE 歷年的�
 
 ## 為什麼不用論壇 RSS / Steam？
 
-2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端只會拿到驗證頁；用瀏覽器自動化（Xvfb 有頭 Chrome + Patchright + Cloudflare WARP proxy）只能間歇成功，WARP 出口碰到互動式 Turnstile 時反覆驗證失敗。因此改看 DE 官方的 WorldState `Events`：它是普通 JSON API，本身就收錄同樣的「Coming Soon: Devstream」公告與 Twitch Drop 活動（附論壇連結），去重 ID 跟舊的 `seen.json` 同一套。Steam 公告刻意不用，避免重複發送與第二套 ID 空間。
+2026 年 12 月起 Warframe 論壇對所有路徑（包含 `.xml` RSS）都套上 Cloudflare `managed` 驗證（HTTP 403）。純 HTTP 客戶端只會拿到驗證頁；用瀏覽器自動化（Xvfb 有頭 Chrome + Patchright + Cloudflare WARP proxy）只能間歇成功，WARP 出口碰到互動式 Turnstile 時反覆驗證失敗。因此改看 DE 官方的 WorldState `Events`：它是普通 JSON API，本身就收錄同樣的「Coming Soon: Devstream」公告與 Twitch Drop 活動（附論壇連結），去重 ID 跟舊的 `seen.json` 同一套。Steam 公告不當公告來源（避免重複發送與第二套 ID 空間），只用來查 Devstream 公告內文以標註 drop。
 
 ## 狀態與心跳（state 分支）
 
-去重用的 `seen.json` 存在獨立的 `state` 分支，`main` 只放程式碼。每次跑先從 `state` 取回 `seen.json`，跑完連同心跳 `last_run.txt` commit 回去。
+去重用的 `seen.json` 與重試佇列 `pending.json` 存在獨立的 `state` 分支，`main` 只放程式碼。每次跑先從 `state` 取回這兩個檔案，跑完連同心跳 `last_run.txt` commit 回去。
 
 「偵測到新公告」的 commit 會保留下來，形成一份變更紀錄（時間戳可拿來看公告頻率）；純心跳的 commit 則用 force-push 滾動、不累積。所以 state 分支大致就是所有真變更 commit，加最多一個尾端心跳。
 
@@ -69,7 +69,8 @@ python3 main.py
 |---|---|
 | `DISCORD_WEBHOOK_URL` | 未設定則只印 log 不發送 |
 | `SEEN_PATH` | `seen.json` 路徑，預設為程式同目錄 |
+| `PENDING_PATH` | `pending.json` 路徑，預設為程式同目錄 |
 
 ## 已知限制
 
-WorldState `Events` 只有標題與連結、沒有公告內文，所以 Devstream 訊息固定顯示 ❓ 無法自動判斷是否有 Twitch Drop、請點進原文確認；是否發送不受影響。Twitch Drop 活動公告則一律只通知 + 附連結，不嘗試解析獎勵與時間。若 DE 某天沒把某個公告放進 WorldState `Events`，該公告就會漏掉；論壇 RSS 因 Cloudflare 已不再使用。
+WorldState `Events` 只有標題與連結、沒有公告內文；Devstream 的 drop 標註來自對應的 Steam 官方公告內文。若 Steam 還沒發布，通知會先暫存在 `pending.json`（最多等 24 小時，逾時就用 ❓ 發送）；若 Steam 一直找不到對應公告，也會以 ❓ 發送而不是跳過。Twitch Drop 活動公告則一律只通知 + 附連結，不嘗試解析獎勵與時間。若 DE 某天沒把某個公告放進 WorldState `Events`，該公告就會漏掉；論壇 RSS 因 Cloudflare 已不再使用。

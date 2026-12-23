@@ -18,7 +18,7 @@ Each scheduled run of `main.py`:
    - Title contains `Devstream` → treated as a **Devstream announcement**.
    - Title contains `Twitch Drops` / `Drops Campaign` → treated as a **Twitch Drop event announcement**.
 3. Posts a Discord message for each new announcement:
-   - 🎮 **Devstream**: WorldState `Events` only provides title + link (no body), so the message says ❓ couldn't auto-detect the drop status and links to the original post.
+   - 🎮 **Devstream**: looks up the matching official Steam Community Announcement by `Devstream #N` to get its body and labels the drop status (🎁 Twitch Drop detected / ❌ explicitly none / ❓ couldn't tell). WorldState and Steam are not published at the same moment, so if Steam doesn't have the announcement yet, the item is stored in `pending.json` (on the `state` branch) and retried on the next run; after 24 hours it is sent with ❓ so nothing is lost. Steam is only used for this body lookup — never for candidate discovery or dedupe IDs.
    - 📣 **Twitch Drop event**: just notifies and links to the original post; the body is not parsed.
 
 ### Why decide by title instead of the body?
@@ -29,11 +29,11 @@ The Twitch Drop event announcements don't try to parse out rewards and times bec
 
 ## Why not the forum RSS / Steam?
 
-Since December 2026 the Warframe forums put a Cloudflare `managed` challenge (HTTP 403) on every path, including the `.xml` RSS feeds. Plain HTTP clients get the challenge page, and browser automation (headed Chrome under Xvfb + Patchright + a Cloudflare WARP proxy) worked only intermittently — interactive Turnstile on WARP exits repeatedly failed to verify. The notifier therefore watches DE's official WorldState `Events` feed instead; it is a plain JSON API that includes the same "Coming Soon: Devstream" announcements and Twitch Drop campaigns with forum topic links, so dedupe IDs stay unified with the old state. Steam news is intentionally not used, to avoid duplicate announcements and a second ID space.
+Since December 2026 the Warframe forums put a Cloudflare `managed` challenge (HTTP 403) on every path, including the `.xml` RSS feeds. Plain HTTP clients get the challenge page, and browser automation (headed Chrome under Xvfb + Patchright + a Cloudflare WARP proxy) worked only intermittently — interactive Turnstile on WARP exits repeatedly failed to verify. The notifier therefore watches DE's official WorldState `Events` feed instead; it is a plain JSON API that includes the same "Coming Soon: Devstream" announcements and Twitch Drop campaigns with forum topic links, so dedupe IDs stay unified with the old state. Steam news is not used as an announcement source (that would cause duplicate messages and a second ID space); it is only queried for a Devstream's announcement body to label drops.
 
 ## State & heartbeat (the `state` branch)
 
-The dedupe file `seen.json` lives on a separate `state` branch; `main` holds only code. Each run pulls `seen.json` from `state`, then commits it back together with a `last_run.txt` heartbeat.
+The dedupe file `seen.json` and the `pending.json` retry queue live on a separate `state` branch; `main` holds only code. Each run pulls both from `state`, then commits them back together with a `last_run.txt` heartbeat.
 
 "New announcement" commits are kept as a change log (the timestamps let you analyse announcement frequency); heartbeat-only commits are force-pushed/rolled so they don't pile up. So `state` is roughly all the real-change commits plus at most one trailing heartbeat.
 
@@ -69,7 +69,8 @@ python3 main.py
 |---|---|
 | `DISCORD_WEBHOOK_URL` | If unset, only logs — does not send |
 | `SEEN_PATH` | Path to `seen.json`, defaults to next to the script |
+| `PENDING_PATH` | Path to `pending.json`, defaults to next to the script |
 
 ## Known limitation
 
-WorldState `Events` only contains a title and link, not the announcement body. Devstream messages therefore always show ❓ couldn't auto-detect the Twitch Drop status and ask you to check the original post; sending is never gated on that. Twitch Drop event announcements are notify-and-link only; rewards and times are not parsed. If DE ever leaves an announcement out of WorldState `Events`, that announcement would be missed; the forum RSS is no longer used because of Cloudflare.
+WorldState `Events` only contains a title and link, not the announcement body; the drop label for a Devstream comes from the matching official Steam announcement. If Steam hasn't published it yet, the notification waits in `pending.json` (up to 24 hours, then sends with ❓). If Steam never publishes a matching body, the Devstream is sent with ❓ rather than skipped. Twitch Drop event announcements are notify-and-link only; rewards and times are not parsed. If DE ever leaves an announcement out of WorldState `Events`, that announcement would be missed; the forum RSS is no longer used because of Cloudflare.

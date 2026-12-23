@@ -5,4 +5,5 @@ __pycache__/
 
 # 狀態檔只存在於 state 分支，不進 main
 seen.json
+pending.json
 last_run.txt

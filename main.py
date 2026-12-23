@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import datetime
+import html
 import json
 import os
 import re
@@ -9,8 +10,16 @@ import urllib.request
 
 WORLDSTATE_URL = "https://api.warframe.com/cdn/worldState.php"
 WORLDSTATE_FALLBACK_URL = "https://api.warframestat.us/pc/news"
+# Steam 只用來查 Devstream 公告內文（判斷有沒有 Twitch Drop），不產生候選公告或 seen ID。
+STEAM_NEWS_URL = (
+    "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
+    "?appid=230410&count=100&maxlength=0&format=json"
+)
+STEAM_FEED_NAME = "steam_community_announcements"
 # 新聞來源會保留好幾年的舊公告；只看最近 30 天，避免第一次跑時把歷史公告全推一遍。
 MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+# WorldState 和 Steam 不是同時發布（實測差幾秒到半小時）；查不到內文先 pending，下輪重試。
+PENDING_MAX_AGE_SECONDS = 24 * 60 * 60
 
 TITLE_DEVSTREAM_PATTERN = re.compile(r"devstream", re.IGNORECASE)
 # 掉寶活動帖：標題本身就點明 Twitch Drops / Drops Campaign
@@ -19,6 +28,12 @@ TITLE_DROP_PATTERN = re.compile(r"twitch\s*drops?|drops?\s+campaign", re.IGNOREC
 # 後者也含 Twitch Drop，不放寬成 stream + schedule 一起出現會誤報成掉寶活動。
 SCHEDULE_PATTERN = re.compile(r"stream.*schedule|schedule.*stream", re.IGNORECASE)
 TOPIC_ID_PATTERN = re.compile(r"/topic/(\d+)-")
+DEVSTREAM_NUMBER_PATTERN = re.compile(r"devstream\s*#?\s*(\d+)", re.IGNORECASE)
+# Steam 官方公告裡的「Devstream 199 Overview」「Devstream 197 Showcase Video」是回顧/宣傳文，
+# 不是「Coming Soon」公告；不過濾會讓同編號內文被回顧文蓋掉。
+STEAM_DEVSTREAM_SKIP_PATTERN = re.compile(
+    r"overview|showcase|after[- ]action|highlights?|recap", re.IGNORECASE
+)
 
 # drop 偵測只用來「標註」訊息，不決定要不要發（每篇新 Devstream 都會通知）
 KEYWORD_PATTERN = re.compile(r"twitch\s*drops?", re.IGNORECASE)
@@ -32,6 +47,7 @@ USER_AGENT = (
 )
 
 SEEN_PATH = os.environ.get("SEEN_PATH", os.path.join(os.path.dirname(__file__), "seen.json"))
+PENDING_PATH = os.environ.get("PENDING_PATH", os.path.join(os.path.dirname(__file__), "pending.json"))
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 HTTP_TIMEOUT = 30
 HTTP_ATTEMPTS = 3
@@ -73,6 +89,50 @@ def save_seen(seen_ids):
     with open(SEEN_PATH, "w", encoding="utf-8") as f:
         json.dump({"seen_ids": sorted(seen_ids)}, f, ensure_ascii=False, indent=2)
         f.write("\n")
+
+
+def load_pending():
+    if not os.path.exists(PENDING_PATH):
+        return {}
+    try:
+        with open(PENDING_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return {
+            str(it["id"]): it
+            for it in data.get("pending", [])
+            if isinstance(it, dict) and it.get("id")
+        }
+    except (json.JSONDecodeError, OSError, KeyError, TypeError) as e:
+        log(f"⚠ 無法讀取 {PENDING_PATH}（{e}），視為空清單")
+        return {}
+
+
+def save_pending(pending):
+    # 從來沒有 pending 時不建立檔案，避免第一次升級就產生無意義的 diff
+    if not pending and not os.path.exists(PENDING_PATH):
+        return
+    with open(PENDING_PATH, "w", encoding="utf-8") as f:
+        json.dump(
+            {"pending": [pending[k] for k in sorted(pending)]},
+            f,
+            ensure_ascii=False,
+            indent=2,
+        )
+        f.write("\n")
+
+
+def strip_markup(raw):
+    text = re.sub(r"(?i)\[br\s*/?\]", "\n", raw)
+    text = re.sub(r"(?i)\[/p\]", "\n", text)
+    text = re.sub(r"(?is)\[img[^\]]*\]|\[/img\]", "", text)
+    text = re.sub(r"(?is)\[url=[^\]]*\](.*?)\[/url\]", r"\1", text)
+    text = re.sub(r"(?i)\[/?(?:p|b|i|u|quote|spoiler|h[1-6]|list|\*)\]", "", text)
+    text = re.sub(r"(?i)<br\s*/?>", "\n", text)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = html.unescape(text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"\n\s*\n+", "\n", text)
+    return text.strip()
 
 
 def select_kind(title):
@@ -208,6 +268,23 @@ def fetch_worldstate_events():
         return _fallback_worldstate_events()
 
 
+def fetch_steam_devstream_bodies():
+    data = json.loads(http_get(STEAM_NEWS_URL))
+    bodies = {}
+    for n in data.get("appnews", {}).get("newsitems", []):
+        # Steam API 會混入第三方媒體轉載，只收 DE 自己發的 Community Announcements
+        if n.get("feedname") != STEAM_FEED_NAME:
+            continue
+        title = (n.get("title") or "").strip()
+        if not TITLE_DEVSTREAM_PATTERN.search(title) or STEAM_DEVSTREAM_SKIP_PATTERN.search(title):
+            continue
+        num = DEVSTREAM_NUMBER_PATTERN.search(title)
+        if not num:
+            continue
+        bodies[num.group(1)] = strip_markup(n.get("contents") or "")
+    return bodies
+
+
 def worldstate_candidates(cutoff):
     out = []
     for it in fetch_worldstate_events():
@@ -246,15 +323,27 @@ def collect_candidates():
 
 def main():
     seen = load_seen()
+    pending = load_pending()
 
     candidates, errors = collect_candidates()
-    log(f"掃到 {len(candidates)} 篇符合條件的公告（Devstream + Twitch Drop 活動）")
+    cand_by_id = {it["id"]: it for it in candidates}
+    for pid, item in pending.items():
+        current = cand_by_id.get(pid)
+        if current:
+            item["title"] = current["title"]
+            item["link"] = current["link"]
+            item["date"] = current["date"]
+
+    log(
+        f"掃到 {len(candidates)} 篇符合條件的公告（Devstream + Twitch Drop 活動），"
+        f"pending {len(pending)} 篇"
+    )
 
     new_items = sorted(
-        (it for it in candidates if it["id"] not in seen),
+        (it for it in candidates if it["id"] not in seen and it["id"] not in pending),
         key=lambda it: (it["date"], it["id"]),
     )
-    if not new_items:
+    if not new_items and not pending:
         log("沒有新的公告。")
         if errors:
             log("⚠ 有來源抓取失敗，以非零結束碼回報以便收到通知。")
@@ -264,18 +353,64 @@ def main():
     if not DISCORD_WEBHOOK_URL:
         log("⚠ 未設定 DISCORD_WEBHOOK_URL，無法發送通知。")
 
-    current_ids = {it["id"] for it in candidates}
+    current_ids = set(cand_by_id)
     failures = 0
+    steam_bodies = None
+
+    def steam_body_for(title):
+        nonlocal steam_bodies
+        num = DEVSTREAM_NUMBER_PATTERN.search(title)
+        if not num:
+            return None
+        if steam_bodies is None:
+            try:
+                steam_bodies = fetch_steam_devstream_bodies()
+            except Exception as e:
+                log(f"⚠ Steam 內文查詢失敗（{e}），下輪重試")
+                steam_bodies = {}
+        return steam_bodies.get(num.group(1))
+
+    work = [dict(it, _pending=False) for it in new_items]
+    for item in pending.values():
+        work.append(dict(item, kind=item.get("kind", "devstream"), _pending=True))
+    work.sort(key=lambda it: (it["date"], it["id"]))
+
+    now = time.time()
     try:
-        for it in new_items:
+        for it in work:
+            cid = it["id"]
             kind = it["kind"]
-            log(f"新公告[{kind}]：{it['title']}（id={it['id']}）")
-            status, lines = classify_drop(it.get("text") or "")
+            tag = "（pending 重試）" if it.get("_pending") else ""
+            log(f"新公告[{kind}]{tag}：{it['title']}（id={cid}）")
 
             if not DISCORD_WEBHOOK_URL:
-                # 不標記，等設好 webhook 後仍會補送
-                log(f"  · [{status}] 未設 webhook，保留待設定後再通知")
+                # 不標記，等設好 webhook 後仍會補送；pending 維持原狀
+                log("  · 未設 webhook，保留待設定後再通知")
                 continue
+
+            if kind == "devstream":
+                has_number = DEVSTREAM_NUMBER_PATTERN.search(it["title"]) is not None
+                body = steam_body_for(it["title"]) if has_number else None
+                if body is None and has_number:
+                    first_seen = float(it.get("first_seen") or now)
+                    deadline = float(it.get("deadline") or (first_seen + PENDING_MAX_AGE_SECONDS))
+                    if now < deadline:
+                        pending[cid] = {
+                            "id": cid,
+                            "kind": kind,
+                            "title": it["title"],
+                            "link": it["link"],
+                            "date": it["date"],
+                            "first_seen": first_seen,
+                            "deadline": deadline,
+                        }
+                        left_min = max(0, int((deadline - now) // 60))
+                        log(f"  · Steam 尚未有對應內文，暫存 pending 下輪重試（剩約 {left_min} 分鐘）")
+                        continue
+                    log("  · 等待 Steam 內文已超過時限，改用無法判斷發送")
+                status, lines = classify_drop(body or "")
+            else:
+                status, lines = "unknown", []
 
             try:
                 send_discord(build_message(it["title"], it["link"], status, lines, kind))
@@ -283,10 +418,12 @@ def main():
             except Exception as e:
                 failures += 1
                 log(f"  · {SEND_ATTEMPTS} 次都失敗，放棄這篇：{e}")
-            seen.add(it["id"])
+            seen.add(cid)
+            pending.pop(cid, None)
     finally:
         # 只留目前仍是候選的 ID；放 finally 確保中途出錯也寫回進度
         save_seen(seen & current_ids)
+        save_pending(pending)
 
     log("完成。")
     if failures:
