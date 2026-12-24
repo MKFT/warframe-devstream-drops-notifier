@@ -12,7 +12,7 @@
 
 每次排程觸發 `main.py`：
 
-1. 抓官方 WorldState `Events`（`https://api.warframe.com/cdn/worldState.php`，官方端點失敗時退回 `api.warframestat.us/pc/news`）。這是 DE 的遊戲內新聞，會收錄「Coming Soon: Devstream #N」公告與 Twitch Drop 活動，且都連到論壇 topic。
+1. 抓官方 WorldState `Events`（`https://api.warframe.com/cdn/worldState.php`，官方端點失敗時退回 `api.warframestat.us/pc/news`）。官方端點的 WAF 會對雲端／GitHub runner IP 回 403，所以 workflow 會先起 Cloudflare WARP proxy 容器並透過 `WORLDSTATE_PROXY` 傳給程式；WARP 起不來時只記警告，仍會退回 mirror。這是 DE 的遊戲內新聞，會收錄「Coming Soon: Devstream #N」公告與 Twitch Drop 活動，且都連到論壇 topic。
 2. 只取最近 30 天的公告，**依標題**篩選，並用連結裡的論壇 topic ID 去重：
    - 先排除每週例行的**週播表**（標題同時含 `stream` 與 `schedule`，例如 `Community Stream Schedule`、`Community Stream & Twitch Drop Schedule`）。
    - 標題含 `Devstream` → 視為 **Devstream 公告**。
@@ -70,6 +70,7 @@ python3 main.py
 | `DISCORD_WEBHOOK_URL` | 未設定則只印 log 不發送 |
 | `SEEN_PATH` | `seen.json` 路徑，預設為程式同目錄 |
 | `PENDING_PATH` | `pending.json` 路徑，預設為程式同目錄 |
+| `WORLDSTATE_PROXY` | 可選的官方 worldState 請求 HTTP proxy（workflow 透過 WARP 設為 `http://127.0.0.1:1080`） |
 
 ## 已知限制
 

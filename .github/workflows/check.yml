@@ -51,6 +51,38 @@ jobs:
           # 記下跑之前的狀態雜湊，供 persist 步驟判斷「真變更 vs 只是心跳」
           echo "PREV_HASH=$(cat seen.json pending.json 2>/dev/null | sha1sum | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
+      # 官方 api.warframe.com 的 WAF 會擋 GitHub runner IP 回 403；用 WARP proxy 讓官方端點維持首選。
+      # WARP 起不來時不讓 workflow 失敗，main.py 會自動退回 api.warframestat.us mirror。
+      - name: Start WARP proxy for official worldState
+        run: |
+          WARP_IMAGE=caomingjun/warp@sha256:905b91c3fe197a625611064ef0664f27e9ecdd0a30a91c4ae7046e06a2bf2643
+          if ! docker pull -q "$WARP_IMAGE"; then
+            echo "::warning::WARP image pull 失敗，worldState 將改用 api.warframestat.us mirror"
+            exit 0
+          fi
+          docker rm -f warp >/dev/null 2>&1 || true
+          if ! docker run -d --name warp \
+            --device-cgroup-rule 'c 10:200 rwm' \
+            --cap-add NET_ADMIN --cap-add MKNOD --cap-add AUDIT_WRITE \
+            --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+            --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+            -e WARP_SLEEP=2 -e BETA_FIX_HOST_CONNECTIVITY=1 \
+            -p 1080:1080 "$WARP_IMAGE" >/dev/null; then
+            echo "::warning::WARP 容器啟動失敗，worldState 將改用 api.warframestat.us mirror"
+            exit 0
+          fi
+          for i in $(seq 1 30); do
+            if curl -s -m 5 --socks5-hostname 127.0.0.1:1080 https://www.cloudflare.com/cdn-cgi/trace | grep -qE '^warp=(on|plus)'; then
+              echo "WORLDSTATE_PROXY=http://127.0.0.1:1080" >> "$GITHUB_ENV"
+              echo "WARP ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs --tail 30 warp >&2 || true
+          echo "::warning::WARP 未在 60 秒內連上，worldState 將改用 api.warframestat.us mirror"
+          exit 0
+
       - name: Run notifier
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

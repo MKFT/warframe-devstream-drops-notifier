@@ -12,7 +12,7 @@ Pure Python standard library, no dependencies, runs on GitHub Actions.
 
 Each scheduled run of `main.py`:
 
-1. Fetches official WorldState `Events` (`https://api.warframe.com/cdn/worldState.php`, falling back to `api.warframestat.us/pc/news` if the official endpoint fails). This is DE's in-game news feed and carries both "Coming Soon: Devstream #N" announcements and Twitch Drop campaigns, each linked to its forum topic.
+1. Fetches official WorldState `Events` (`https://api.warframe.com/cdn/worldState.php`, falling back to `api.warframestat.us/pc/news` if the official endpoint fails). The official endpoint's WAF returns 403 to cloud/GitHub runner IPs, so the workflow starts a Cloudflare WARP proxy container and passes its address as `WORLDSTATE_PROXY`; if WARP fails to start, the run logs a warning and still falls back to the mirror. This is DE's in-game news feed and carries both "Coming Soon: Devstream #N" announcements and Twitch Drop campaigns, each linked to its forum topic.
 2. Selects announcements from the last 30 days **by title**, deduplicated by the forum topic ID in the link:
    - Excludes weekly **stream schedules** (title contains both `stream` and `schedule`, e.g. `Community Stream Schedule` / `Community Stream & Twitch Drop Schedule`).
    - Title contains `Devstream` → treated as a **Devstream announcement**.
@@ -70,6 +70,7 @@ python3 main.py
 | `DISCORD_WEBHOOK_URL` | If unset, only logs — does not send |
 | `SEEN_PATH` | Path to `seen.json`, defaults to next to the script |
 | `PENDING_PATH` | Path to `pending.json`, defaults to next to the script |
+| `WORLDSTATE_PROXY` | Optional HTTP proxy for the official worldState request (workflow sets `http://127.0.0.1:1080` via WARP) |
 
 ## Known limitation
 

@@ -48,6 +48,7 @@ USER_AGENT = (
 
 SEEN_PATH = os.environ.get("SEEN_PATH", os.path.join(os.path.dirname(__file__), "seen.json"))
 PENDING_PATH = os.environ.get("PENDING_PATH", os.path.join(os.path.dirname(__file__), "pending.json"))
+WORLDSTATE_PROXY = os.environ.get("WORLDSTATE_PROXY", "")
 DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
 HTTP_TIMEOUT = 30
 HTTP_ATTEMPTS = 3
@@ -59,12 +60,18 @@ def log(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
-def http_get(url):
+def http_get(url, proxy=""):
     last_err = None
+    opener = None
+    if proxy:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
     for attempt in range(1, HTTP_ATTEMPTS + 1):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "*/*"})
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            open_fn = opener.open if opener else urllib.request.urlopen
+            with open_fn(req, timeout=HTTP_TIMEOUT) as resp:
                 return resp.read()
         except Exception as e:
             last_err = e
@@ -259,7 +266,10 @@ def _fallback_worldstate_events():
 
 def fetch_worldstate_events():
     try:
-        events = _official_worldstate_events(json.loads(http_get(WORLDSTATE_URL)))
+        # api.warframe.com 的 WAF 會擋雲端／GitHub runner IP，workflow 會透過 WARP proxy 抓
+        events = _official_worldstate_events(
+            json.loads(http_get(WORLDSTATE_URL, proxy=WORLDSTATE_PROXY))
+        )
         if not events:
             raise ValueError("Events 沒有任何可用公告")
         return events
